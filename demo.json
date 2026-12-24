@@ -1,0 +1,10 @@
+{"steps": [
+  {"say": "Blind Leak tests a leak monitoring plan by attacking it. This public example water network has four pressure sensors. Every one reads normal, yet there is a leak.", "do": "goto", "text": "/"},
+  {"say": "At junction 127, up to 263 litres a second can leak before any sensor reaches its one metre alarm. With demand noise and sensor error, 200 still goes unseen on nine days in ten.", "do": "click", "selector": ".panel button.primary"},
+  {"say": "Replay runs EPANET, a standard water simulator, again inside the browser. It gets the same pressure drops, and both network files can be downloaded and checked.", "do": "click", "selector": ".panel .actions button.primary"},
+  {"say": "Moving one sensor shrinks the average blind spot, but this leak stays hidden. Even a sensor at every quiet position would still miss it.", "do": "click", "selector": ".panel .actions button:nth-of-type(2)"},
+  {"say": "Watching total supply does catch it. That is inflow plus water drawn from tanks, compared with a normal day.", "do": "click", "selector": ".panel .actions button:nth-of-type(3)"},
+  {"say": "For the utility, a ten percent supply alarm cuts the largest hidden leak from 257 to 69 litres a second, with false alarms on under one percent of generated normal days.", "do": "click", "selector": ".decide h2"},
+  {"say": "Tanks matter. If they are free to drain, the worst hidden leak here grows to 329 litres a second, at another junction. In our separate check, the supply alarm still cuts it to 69.", "do": "click", "selector": ".robust h2"},
+  {"say": "Everything here is simulated. A real network needs a calibrated model. But before trusting a leak alarm, you can ask what it cannot see.", "do": "click", "selector": ".limits h2"}
+]}

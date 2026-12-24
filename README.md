@@ -4,43 +4,80 @@
 
 Utilities watch pressure sensors for leaks. Blind Leak attacks that monitoring plan instead of trusting it. Give it a water network model and its sensor positions, and it returns one concrete counterexample: a junction, a leak size, and every sensor still below its alarm. You can replay the leak in the browser or open the exported file in EPANET, the standard free water simulator.
 
-[Watch the demo video](docs/demo.mp4) (115 seconds, captions, no sound)
+[Demo video](media/demo.mp4) | [Live demo]([[DEMO]]) | [Repository]([[REPO]]) | [Slides](deck.html)
 
 ![A hidden leak at junction 127 with every sensor below its alarm](docs/hidden-leak.png)
 
-## What it found
+## The main result
 
-Four sensors, spread evenly over quiet positions away from tanks, with a 1.0 m alarm:
+On Net3, an EPANET example network with four pressure sensors, adding an alarm on a 10% rise in total supply cuts the largest hidden leak:
 
-| | Net3, EPANET example | KY4, Kentucky district |
+| Net3, largest leak no alarm sees | Pressure sensors only | With the 10% supply alarm |
+|---|---|---|
+| Tank levels held to a normal day (1.0 m alarm) | 257 L/s | 69 L/s |
+| Tanks free to drain (2.25 m alarm, to keep false alarms under 1%) | 329 L/s | 69 L/s |
+
+The result holds under both tank treatments, although the worst junction is different in each. "Total supply" is inflow plus water drawn from tanks, averaged over the day. Utilities can and do watch supply. What the search adds is a figure for what each arrangement still cannot see, and where.
+
+The first column uses simulated leak sizes; bisected to the true limit, 257 becomes 263 L/s.
+
+## Measured results
+
+Four sensors, spread evenly over quiet positions away from tanks. Everything is simulated.
+
+| | Net3 | KY4, Kentucky district |
 |---|---|---|
 | Junctions that can leak | 91 | 959 |
 | Mean demand | 690 L/s | 64 L/s |
-| **Largest leak no sensor sees**, tank levels held | **263 L/s** at junction 127 | **242 L/s** at junction J-258 |
-| Largest leak no sensor sees, tanks free to drain (alarm raised to 2.25 m and 1.75 m to keep false alarms under 1%) | 329 L/s at junction 60 | 7 L/s at junction J-115 |
-| Still unseen on 9 in 10 days with demand noise and sensor error, tank levels held | 200 L/s | 197 L/s |
+| Still unseen on 9 in 10 days with demand noise and sensor error, tanks held | 200 L/s at junction 127 | 197 L/s at junction J-258 |
+| Largest hidden leak on the noise-free day, tanks held | 263 L/s | 242 L/s |
+| Largest hidden leak, tanks free to drain | 329 L/s at junction 60 | 7 L/s at junction J-115 |
 | Largest hidden leak after moving one sensor | no change | no change |
 | Average hidden leak, before and after that move | 142 to 114 L/s | 31 to 25 L/s |
-| Largest hidden leak with a 10% supply alarm added | 69 L/s | 6 L/s |
+| Largest hidden leak with a 10% supply alarm, tanks held | 69 L/s | 6 L/s |
 
-**The decision this supports, on Net3:** do not buy a fifth pressure sensor to catch the worst leak. Sensors at all 29 quiet positions would still miss it. An alarm on a 10% rise in daily supply cuts the largest hidden leak from 257 to 69 L/s, with false alarms on 0.4% of generated normal days. Over 30 days at an assumed $0.50 per m³, that is $332,870 of water against $89,182. The page lets you change the price, the days, the threshold and the sensors.
+**Read KY4 with care.** Its 242 L/s is more than three times the district's whole demand, and it exists only while tank levels are held to a normal day. If the tanks can drain, it falls to 7 L/s.
 
-Averages and options use the simulated size just below each limit (257 L/s for the 263 L/s limit on Net3, 230 for the 242 on KY4).
+**The decision on Net3:** do not buy a fifth pressure sensor to catch the worst leak. Sensors at all 29 quiet positions would still miss it. The supply alarm gives false alarms on 0.4% of generated normal days. Over 30 days at an assumed $0.50 per m3, the largest hidden leak is $332,870 of water without it and $89,182 with it.
 
-KY4's worst leak is more than three times its whole demand. Anyone reading a supply meter would notice it; the four pressure sensors would not, as long as tank levels are held to a normal day. That condition matters a great deal on KY4: see the next section.
+Averages and options use the simulated size just below each limit (257 L/s for the 263 limit on Net3, 230 for 242 on KY4).
 
 ![The decision table for Net3](docs/decision.png)
 
 ![The 959-junction KY4 network with its worst hidden leak](docs/district.png)
 
+### Reproduce each number
+
+Run `./test.sh` once first; it creates `.venv`.
+
+| Result | Command |
+|---|---|
+| Net3 worst hidden leak (256.8, bisected to 262.9 L/s), average, false alarms, one-move advice | `.venv/bin/python -m blindleak.audit networks/Net3.inp --sensors 123 601 253 131 --threshold 1.0` |
+| Net3 with the supply alarm, tanks held (68.8 L/s) | the same command with `--meter 0.1` |
+| Every Net3 number, including noise, tanks and the decision table | `.venv/bin/python -m blindleak.build net3` (about two minutes) |
+| Every KY4 number | `.venv/bin/python -m blindleak.build ky4` (much longer) |
+| Net3 supply alarm with tanks free to drain (329 to 69 L/s) | the snippet below |
+
+`blindleak.build` rewrites the saved results in `web/public/data` and the files in `examples/`.
+
+```sh
+.venv/bin/python - <<'EOF'
+from blindleak.scan import scan
+from blindleak.search import Audit
+data = scan("networks/Net3.inp", tanks="float")
+for meter in (None, 0.1):
+    a = Audit(data, 2.25, meter)
+    d = a.describe(a.index(["123", "601", "253", "131"]))
+    print(meter, d.worst, d.worst_at, d.false_alarms)
+EOF
+```
+
 ### How far to trust it
 
-- **The tank assumption matters most.** The search holds tank levels to a normal day, as if the utility fed measured levels to its model. If Net3's tanks are free to drain, and every version is held to the same 1% false alarm limit, the average hidden leak falls from 142 to 62 L/s. Junction 127 then hides 78 L/s, and the worst leak becomes 329 L/s at junction 60. On KY4 the change is far larger: the average falls from 31 to 5 L/s and the worst leak from 230 to 7 L/s. So the biggest blind spots belong to alarms whose model is simply fed the measured tank levels, because the tank then hides the leak. The practical lesson is to compare tank levels, or total supply, with a normal day as well.
-- **The starting layout matters less.** From 200 random quiet layouts on Net3, one move cuts the average by 22% in the middle case (9% to 30% for the middle 90%). For the largest hidden leak, the cut is 60% (2% to 70%). Our starting layout already sits at the limit for the largest leak, so moving a sensor cannot improve it.
+- **The tank assumption matters most.** The search holds tank levels to a normal day, as if the utility fed measured levels to its model. If Net3's tanks are free to drain, at the same 1% false alarm limit, the average hidden leak falls from 142 to 62 L/s and junction 127 hides 78 L/s, but the worst leak becomes 329 L/s at junction 60. On KY4 the average falls from 31 to 5 L/s and the worst leak from 230 to 7 L/s. A model that is only fed the measured tank levels lets the tank hide the leak, so compare tank levels, or total supply, with a normal day too.
+- **The starting layout matters less.** From 200 random quiet layouts on Net3, one move cuts the average by 22% in the middle case (9% to 30% for the middle 90%). For the largest hidden leak the cut is 60% (2% to 70%). Our starting layout already sits at the limit for the largest leak, so moving a sensor cannot improve it.
 - **A careless layout is worse.** Even spacing that ignores tanks puts sensor 40 beside a tank, where it reads nothing. That layout hides 307 L/s, and one move cuts its average by 15%.
-- **"Hidden" means hidden on the noise-free day.** With noise, the 257 L/s leak trips an alarm on 79% of 500 generated days, because it sits close to the threshold. That is why the table also gives the 200 L/s figure.
-
-Everything here is simulated. `python -m blindleak.build` recomputes the saved numbers.
+- **"Hidden" means hidden on the noise-free day** unless noise is mentioned. With noise, the 257 L/s leak trips an alarm on 79% of 500 generated days, because it sits close to the threshold.
 
 ## Run it
 
@@ -65,7 +102,7 @@ Both install into this folder only. After the first run the demo works offline. 
 .venv/bin/python -m blindleak.build             # everything; KY4 takes much longer
 ```
 
-## Method
+## How it works
 
 1. **Lock the normal day.** Run the original model for 24 hours, then write a copy in which tank levels and pump states follow that recorded day. Without this, a leak shifts the minute a pump switches, and the comparison measures pump timing instead of the leak. The copy matches the original normal day to within 1 mm of pressure (tested).
 2. **Simulate leaks.** At each junction, try 60 sizes from 1% to 145% of mean flow (KY4: 40 sizes, up to about 5 times mean flow). A leak is an EPANET emitter, `q = C * p^0.5`, with `C` chosen so the nominal size flows at that junction's mean normal pressure.
@@ -93,6 +130,9 @@ The starting layout spreads four sensors by pipe length: the most central positi
 - Not a field-validated detector. Real use needs a calibrated model of the real network.
 - Demand noise and sensor error are generated. No measured demand or sensor data is used.
 - Thresholds, sensor layouts, noise levels, water price and days unnoticed are assumptions. The page lets you change all of them except the noise.
+- The decision table on the page assumes tank levels are held. The supply alarm was checked with draining tanks on Net3 only, with the snippet above.
+- The supply alarm assumes the utility can measure all inflow and every tank level.
+- No utility or practitioner has reviewed this.
 - One leak at a time, running all day.
 
 ## Prior work
@@ -103,7 +143,9 @@ Leak detection and sensor placement are long-studied fields, and this project do
 - K. A. Klise, B. Nicholson, C. D. Laird, *Sensor Placement Optimization using Chama*, Sandia Report SAND2017-11472, 2017. Optimal sensor placement.
 - [BattLeDIM 2020](https://github.com/KIOS-Research/BattLeDIM), the Battle of the Leakage Detection and Isolation Methods, organised by S. G. Vrachimis and others. A benchmark for finding leaks from sensor data.
 
-## Credits
+## What was reused
+
+No code from the entrant's earlier projects (see [REUSED.md](REUSED.md)). Third-party libraries and network files:
 
 | Used | For | Licence |
 |---|---|---|
@@ -111,12 +153,14 @@ Leak detection and sensor placement are long-studied fields, and this project do
 | EPANET 2.2 | Hydraulic solver | US EPA original in the public domain; OWA version MIT |
 | [epanet-js](https://github.com/modelcreate/epanet-js) | EPANET in the browser | MIT |
 | Net1, Net2, Net3 | EPANET example networks, copied from WNTR | Distributed with WNTR (Revised BSD) |
-| KY4 | One of the public Kentucky network models, copied from WNTR | Distributed with WNTR (Revised BSD) |
+| KY4 | Public Kentucky network models (University of Kentucky; Jolly et al., 2014), copied from WNTR | Distributed with WNTR (Revised BSD) |
 | NumPy, pandas, SciPy, NetworkX, Matplotlib | Search, and WNTR's own needs | BSD-style |
 | React, Vite, Vitest, Testing Library, jsdom | Page and tests | MIT |
 | TypeScript | Page | Apache 2.0 |
 | PyQt6-WebEngine, FFmpeg | Recording the demo video only (`tools/film.py`); not needed to run | GPL; LGPL/GPL |
 
-**AI disclosure:** Claude Code, an AI coding agent, wrote the code, tests, this document and the demo video script, and AI helped choose the idea.
+## AI use
+
+This project was built with Claude agents (Claude Code) directed by the entrant. The agents wrote or helped write the code, tests, documentation, slides and demo material, and AI helped choose the idea and draft the submission. The demo video is narrated by a synthetic text-to-speech voice (Kokoro or macOS text to speech). The finished tool itself uses no AI model.
 
 Code licence: MIT.
