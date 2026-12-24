@@ -57,8 +57,13 @@ def fixed(x: float) -> str:
     return f"{v + 0.0:.4f}"
 
 
-def lock(inp: str | Path, hours: int = 24) -> str:
-    """Return the text of the state-locked model."""
+def lock(inp: str | Path, hours: int = 24, tanks: str = "held") -> str:
+    """Return the text of the state-locked model.
+
+    tanks="float" keeps the real tanks, so a leak can drain them, and locks only pumps and pipes.
+    It exists to measure how much the tank assumption matters. The browser uses "held" only.
+    """
+    floating = tanks == "float"
     sec = sections(Path(inp).read_text(errors="replace"))
     with tempfile.TemporaryDirectory(prefix="blindleak-") as tmp:
         en = ENepanet(version=2.2)
@@ -68,23 +73,23 @@ def lock(inp: str | Path, hours: int = 24) -> str:
             if en.ENgettimeparam(EN_HYDSTEP) > HOUR:
                 en.ENsettimeparam(EN_HYDSTEP, HOUR)
             step, start = en.ENgettimeparam(EN_PATTERNSTEP), en.ENgettimeparam(EN_PATTERNSTART)
-            tanks = [i for i in range(1, en.ENgetcount(EN_NODECOUNT) + 1) if en.ENgetnodetype(i) == EN_TANK]
+            tank_nodes = [i for i in range(1, en.ENgetcount(EN_NODECOUNT) + 1) if en.ENgetnodetype(i) == EN_TANK]
             links = [i for i in range(1, en.ENgetcount(EN_LINKCOUNT) + 1) if en.ENgetlinktype(i) in (1, 2)]
-            heads: dict[int, list[float]] = {i: [] for i in tanks}
+            heads: dict[int, list[float]] = {i: [] for i in tank_nodes}
             state: dict[int, list[int]] = {i: [] for i in links}
             en.ENopenH()
             en.ENinitH(EN_INITFLOW)
             while True:
                 t = en.ENrunH()
                 if t % HOUR == 0:
-                    for i in tanks:
+                    for i in tank_nodes:
                         heads[i].append(en.ENgetnodevalue(i, EN_HEAD))
                     for i in links:
                         state[i].append(1 if en.ENgetlinkvalue(i, EN_STATUS) > 0 else 0)
                 if en.ENnextH() <= 0:
                     break
             en.ENcloseH()
-            tank_rows = [(en.ENgetnodeid(i), heads[i]) for i in tanks]
+            tank_rows = [(en.ENgetnodeid(i), heads[i]) for i in tank_nodes]
             ids = {en.ENgetlinkindex(r[0]): r[0] for k in ("PIPES", "PUMPS") for r in sec.get(k, [])}
             link_rows = [(ids[i], state[i]) for i in links]
         finally:
@@ -103,6 +108,8 @@ def lock(inp: str | Path, hours: int = 24) -> str:
     rows: dict[str, list[list[str]]] = {k: [list(r) for r in sec.get(k, [])] for k in KEEP}
     rows["TITLE"] = [["Blind", "Leak", "state-locked", "copy", "of", "an", "EPANET", "network."],
                      ["Tank", "levels", "and", "pump", "states", "follow", "a", "recorded", "normal", "day."]]
+    if floating:
+        tank_rows = []
     for k, (name, h) in enumerate(tank_rows):
         rows["RESERVOIRS"].append([name, "1", f"BLT{k + 1}"])
     rows["PATTERNS"] = []
@@ -121,7 +128,11 @@ def lock(inp: str | Path, hours: int = 24) -> str:
                      ["Report", "Timestep", "1:00"]]
     drop = {"QUALITY", "MAP", "HYDRAULICS", "SEGMENTS"}
     rows["OPTIONS"] = [r for r in rows["OPTIONS"] if r[0].upper() not in drop]
-    return "\n".join(f"[{k}]\n" + "".join(" ".join(r) + "\n" for r in rows[k]) for k in KEEP) + "\n[END]\n"
+    order = KEEP
+    if floating:
+        rows["TANKS"] = sec.get("TANKS", [])
+        order = KEEP[:3] + ["TANKS"] + KEEP[3:]
+    return "\n".join(f"[{k}]\n" + "".join(" ".join(r) + "\n" for r in rows[k]) for k in order) + "\n[END]\n"
 
 
 def _pattern(name: str, values: list[float]) -> list[list[str]]:

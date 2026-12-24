@@ -3,8 +3,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { wasm } from "../src/engine";
 import { leakingInp } from "../src/inp";
 import { lock } from "../src/lock";
-import { evenLayout, replay, scan } from "../src/scan";
-import { Audit } from "../src/search";
+import { replay, scan, startingLayout } from "../src/scan";
+import { Audit, options } from "../src/search";
 import type { Results, ScanData } from "../src/types";
 
 const root = new URL("../..", import.meta.url).pathname;
@@ -12,15 +12,15 @@ const text = (p: string) => readFileSync(decodeURIComponent(root) + p, "utf8");
 const load = (key: string) => ({
   data: JSON.parse(text(`web/public/data/${key}.json`)) as ScanData,
   results: JSON.parse(text(`web/public/data/${key}.results.json`)) as Results,
-  inp: text(`networks/${key === "net3" ? "Net3" : "Net1"}.inp`),
+  inp: text(`networks/${key.replace("n", "N")}.inp`),
 });
-const nets = { net3: load("net3"), net1: load("net1") };
+const nets = { net3: load("net3"), net1: load("net1"), ky4: load("ky4") };
 
 beforeAll(() => {
   wasm.binary = readFileSync(decodeURIComponent(root) + "web/node_modules/epanet-js/dist/engines/v2.2/EpanetEngine.wasm");
 });
 
-describe.each(["net3", "net1"] as const)("%s: browser code against saved Python results", (key) => {
+describe.each(["net3", "net1", "ky4"] as const)("%s: browser code against saved Python results", (key) => {
   const { data, results, inp } = nets[key];
 
   it("writes the same state-locked model", async () => {
@@ -28,11 +28,11 @@ describe.each(["net3", "net1"] as const)("%s: browser code against saved Python 
   });
 
   it("picks the same even layout", () => {
-    expect(evenLayout(data.geometry, data.junctions, 4)).toEqual(data.even);
+    expect(startingLayout(data.geometry, data.positions ?? data.junctions, data.noise, 4)).toEqual(data.even);
   });
 
-  it("simulates the same readings", async () => {
-    const only = key === "net1" ? data.junctions : data.junctions.filter((id) => ["119", "159", "40", "601"].includes(id));
+  it.skipIf(key === "ky4")("simulates the same readings", async () => {
+    const only = key === "net1" ? data.junctions : data.junctions.filter((id) => ["119", "127", "40", "601"].includes(id));
     const fresh = await scan(key, inp, undefined, { only, noiseDays: 5 });
     expect(fresh.sizes).toEqual(data.sizes);
     only.forEach((id, n) => {
@@ -44,22 +44,28 @@ describe.each(["net3", "net1"] as const)("%s: browser code against saved Python 
   });
 
   it("reaches the same search results at every threshold", () => {
-    for (const row of results.table) {
+    for (const row of results.table.filter((r) => key !== "ky4" || r.threshold === 1)) {
       const a = new Audit(data, row.threshold), s = a.index(results.start);
       expect(a.allowed.length).toBe(row.allowed);
       expect(a.unseen.map((j) => a.ids[j])).toEqual(row.unseen);
       expect(a.describe(s)).toEqual(row.start);
       for (const [objective, saved] of [["average", row.moved], ["worst", row.movedForWorst]] as const) {
         const m = a.moveOne(s, objective);
-        expect(m && [a.ids[m[0]], a.ids[m[1]]]).toEqual(saved && [saved.from, saved.to]);
+        expect(m && [a.positions[m[0]], a.positions[m[1]]]).toEqual(saved && [saved.from, saved.to]);
       }
       if (row.greedy) expect(a.describe(a.greedy(row.greedy.sensors.length))).toEqual(row.greedy);
     }
   });
 
+  it("scores the same options", () => {
+    expect(options(data, results.start, results.defaultThreshold)).toEqual(results.options);
+  });
+
   it("replays the headline leak within 1 mm and stays below the alarm", async () => {
-    const h = results.headline, j = data.junctions.indexOf(h.junction);
-    const r = await replay(data, h.junction, data.coeff[j][h.size]);
+    const h = results.headline;
+    const r = await replay(data, h.junction, h.size, results.start, results.defaultThreshold);
+    expect(r.limit.leak / h.exactLimit).toBeCloseTo(1, 2);
+    expect(r.limit.ends).toBe("sensor");
     expect(r.leak).toBeCloseTo(h.leak, 2);
     for (const [id, saved] of Object.entries(h.drops)) {
       const c = data.junctions.indexOf(id);

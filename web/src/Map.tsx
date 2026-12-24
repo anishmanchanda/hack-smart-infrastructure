@@ -38,7 +38,7 @@ export default function NetworkMap(p: Props) {
   // A sensor's label goes to the left when a tank or reservoir label is already above it
   const crowded = (x: number, y: number) => p.geometry.nodes.some(([id, kind]) => {
     const [sx, sy] = at.get(id)!;
-    return kind !== "junction" && Math.abs(sx - x) < 45 && Math.abs(sy - y) < 30;
+    return kind !== "junction" && Math.abs(sx - x) < 45 && Math.abs(sy - y) < 32;
   });
   // Draw what matters last, so it stays on top
   const order = (id: string) => (id === p.leak ? 2 : p.sensors.includes(id) ? 1 : 0);
@@ -83,7 +83,7 @@ export default function NetworkMap(p: Props) {
                 {crowded(x, y) ? <text x={-17} y={6} className="beside">{id}</text> : <text y={-19}>{id}</text>}
               </g>
             )}
-            {leak && !sensor && <text y={-34} className="leak-text">Leak at {id}</text>}
+            {leak && !sensor && <text y={crowded(x, y) ? 56 : -34} className="leak-text">Leak at {id}</text>}
           </g>
         );
       })}

@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 
 from blindleak import audit as cli
-from blindleak.build import DEFAULT, results
+from blindleak.build import DEFAULT, exact, results
 from blindleak.engine import Network
 from blindleak.lock import lock
-from blindleak.scan import even_layout, leaking_inp, scan
-from blindleak.search import Audit
+from blindleak.scan import by_the_source, leaking_inp, scan, starting_layout
+from blindleak.search import Audit, options
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "web" / "public" / "data"
@@ -93,7 +93,9 @@ def test_headline_leak_in_a_fresh_file_through_wntr(net3, tmp_path):
     for sensor, saved in h["drops"].items():
         assert drop[sensor] == pytest.approx(saved, abs=0.005)
         assert drop[sensor] < res["defaultThreshold"]
-    assert drop[h["junction"]] > res["defaultThreshold"]
+    # The leak is real at its own junction too, and agrees with the scan there
+    j = data["junctions"].index(h["junction"])
+    assert drop[h["junction"]] == pytest.approx(data["drop"][j][h["size"]][j] / 1000, abs=0.005)
 
 
 def test_net1_scan_reproduces_the_saved_file():
@@ -108,12 +110,65 @@ def test_net1_scan_reproduces_the_saved_file():
 @pytest.mark.parametrize("key", ["net1", "net3"])
 def test_saved_results_follow_from_the_saved_scan(key):
     data, saved = load(key)
-    assert json.loads(json.dumps(results(data))) == saved
+    fresh = json.loads(json.dumps(results(data)))
+    assert fresh == {k: saved[k] for k in fresh}
+
+
+def test_district_network_results_follow_from_its_scan():
+    """The large network is slow to search in full, so check its default threshold and its options."""
+    data, saved = load("ky4")
+    row = next(r for r in saved["table"] if r["threshold"] == DEFAULT)
+    a = Audit(data, DEFAULT)
+    s = a.index(saved["start"])
+    assert len(data["geometry"]["nodes"]) > 959 and len(data["positions"]) == 60
+    assert vars(a.describe(s)) == row["start"]
+    m = a.move_one(s)
+    assert [a.positions[m[0]], a.positions[m[1]]] == [row["moved"]["from"], row["moved"]["to"]]
+    assert json.loads(json.dumps(options(data, saved["start"], DEFAULT))) == saved["options"]
+
+
+@pytest.mark.parametrize("key", ["net3", "ky4", "net1"])
+def test_worst_leak_is_not_cut_off_by_the_largest_size_tried(key):
+    data, saved = load(key)
+    a = Audit(data, DEFAULT)
+    k = a.largest(a.combined(a.index(saved["start"])))
+    assert k[a.ids.index(saved["headline"]["junction"])] < len(data["sizes"]) - 1
+    assert data["cap"] > data["flow"]
+
+
+def test_exact_limits_lie_between_neighbouring_sizes(net3):
+    """Bisect every junction again, and check the true worst is where the size grid says it is."""
+    data, saved = net3
+    fresh = exact(data, [saved["start"]])[0]
+    assert fresh == saved["exact"]["start"]
+    grid = next(r for r in saved["table"] if r["threshold"] == DEFAULT)["start"]
+    step = data["sizes"][1] / data["sizes"][0]
+    assert grid["average"] <= fresh["average"] <= grid["average"] * step
+    assert grid["worst"] <= fresh["worst"] <= grid["worst"] * step
+    assert fresh["worst"] == pytest.approx(saved["headline"]["exactLimit"], rel=0.002)
+
+
+def test_floating_tanks_keep_the_tanks_and_the_pump_schedule(tmp_path):
+    drops = {}
+    for mode in ("held", "float"):
+        text = lock(ROOT / "networks" / "Net3.inp", tanks=mode)
+        assert ("[TANKS]" in text) == (mode == "float") and "AT TIME" in text
+        p = tmp_path / f"{mode}.inp"
+        p.write_text(text)
+        with Network(p) as net:
+            base, j = net.run(), net.junctions.index("50")
+            r = net.run((j, net.coefficient(200, base.pressure[:, j].mean())))
+            drops[mode] = (base.pressure - r.pressure)[:, j].max()
+    # Beside a tank a leak barely shows while the tank level is held, but it drains a real tank
+    assert drops["float"] > 5 * drops["held"]
 
 
 def test_starting_layout_is_the_stated_rule(net3):
     data, res = net3
-    assert res["start"] == data["even"] == even_layout(data["geometry"], data["junctions"], 4)
+    assert res["start"] == data["even"] == starting_layout(data["geometry"], data["junctions"], data["noise"], 4)
+    a = Audit(data, 1.0)
+    assert set(a.index(res["start"])) <= set(a.allowed)
+    assert not set(res["start"]) & by_the_source(data["geometry"])
 
 
 def test_hidden_really_means_every_sensor_below_threshold(net3):
@@ -125,7 +180,7 @@ def test_hidden_really_means_every_sensor_below_threshold(net3):
         if size[j] >= 0:
             assert a.drop[j, size[j], s].max() < 1000
         for bigger in range(size[j] + 1, a.leak.shape[1]):
-            assert a.drop[j, bigger, s].max() >= 1000
+            assert a.drop[j, bigger, s].max() >= 1000 or data["bad"][j][bigger]
 
 
 def test_exhaustive_and_single_move_match_brute_force():
@@ -161,7 +216,8 @@ def test_meter_limits_hidden_flow_and_adds_its_false_alarms(net3):
 def test_command_line_audit(tmp_path, capsys):
     out = tmp_path / "leak.inp"
     assert cli.main([str(ROOT / "networks" / "Net1.inp"), "--sensors", "11", "23", "--steps", "6", "--out", str(out)]) == 0
-    assert "Largest hidden leak" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "Largest hidden leak" in said and "Grown further" in said
     with Network(out) as net:
         assert not net.run().warned
     with pytest.raises(SystemExit):

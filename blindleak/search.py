@@ -26,10 +26,11 @@ class Audit:
                  max_false: float | None = 0.01):
         self.data = data
         self.ids = data["junctions"]
+        self.positions = data.get("positions") or self.ids  # where a sensor may go; all junctions if small enough
         self.limit = round(threshold * 1000)
         self.drop = np.asarray(data["drop"])              # junction, size, position
         self.leak = np.asarray(data["leak"], float)       # junction, size
-        self.noise = np.asarray(data["noise"]).reshape(-1, len(self.ids))
+        self.noise = np.asarray(data["noise"]).reshape(-1, len(self.positions))
         self.noise_inflow = np.asarray(data["noiseInflow"], float)
         quiet = np.asarray(data["bad"]) == 0
         self.meter = None if meter_share is None else meter_share * data["flow"]
@@ -39,7 +40,7 @@ class Audit:
         hidden = (self.drop < self.limit) & quiet[:, :, None]
         self.mask = (hidden * self.bits[None, :, None]).sum(1).astype(np.uint64)  # junction, position
         self.false = (self.noise >= self.limit).mean(0)
-        self.allowed = [c for c in range(len(self.ids)) if max_false is None or self.false[c] <= max_false]
+        self.allowed = [c for c in range(len(self.positions)) if max_false is None or self.false[c] <= max_false]
         top = self.bits[-1]
         reach = np.bitwise_and.reduce(self.mask[:, self.allowed], axis=1) if self.allowed else self.mask[:, 0] | top
         # Junctions where the largest leak tried is hidden from every allowed position at once
@@ -47,7 +48,7 @@ class Audit:
         self.seen = [j for j in range(len(self.ids)) if j not in set(self.unseen)]
 
     def index(self, sensors) -> list[int]:
-        return [self.ids.index(s) for s in sensors]
+        return [self.positions.index(s) for s in sensors]
 
     def largest(self, mask: np.ndarray) -> np.ndarray:
         """Position of the highest set bit (the largest hidden size), or -1."""
@@ -77,12 +78,13 @@ class Audit:
         alarm = (self.noise[:, positions] >= self.limit).any(1)
         if self.meter is not None:
             alarm |= self.noise_inflow >= self.meter
-        return Layout([self.ids[p] for p in positions], round(float(f.mean()), 3), round(float(g[j]), 3),
+        return Layout([self.positions[p] for p in positions], round(float(f.mean()), 3), round(float(g[j]), 3),
                       self.ids[j], int(((mask & self.bits[-1]) > 0).sum()),
                       round(float(alarm.mean()), 4))
 
     def move_one(self, positions, objective: str = "average") -> tuple[int, int] | None:
-        """Best (sensor to lift, new position), or None if no single move helps."""
+        """Best (sensor to lift, new position), or None if no single move helps. Ties on the
+        objective are settled by the other one, so a "worst" move may only lower the average."""
         positions = list(positions)
         best, move = self.score(positions, objective), None
         for i, old in enumerate(positions):
@@ -93,6 +95,11 @@ class Audit:
                     if s < best:
                         best, move = s, (old, c)
         return move
+
+    def add_one(self, positions, objective: str = "average") -> int | None:
+        """Best position for one extra sensor."""
+        free = [c for c in self.allowed if c not in positions]
+        return min(free, key=lambda c: self.score([*positions, c], objective), default=None)
 
     def greedy(self, k: int, objective: str = "average") -> list[int]:
         chosen: list[int] = []
@@ -132,3 +139,22 @@ class Audit:
             if totals[i, j] < best:
                 best, pick = totals[i, j], [*first, start + int(i), start + int(j)]
         return [self.allowed[i] for i in pick], tried
+
+
+METERS = [0.10, 0.05]  # inlet meter alarms offered as options, as a share of mean inflow
+
+
+def options(data: dict, sensors: list[str], threshold: float) -> list[dict]:
+    """What a utility could do next, scored the same way: nothing, move one, add one, watch the inlet meter."""
+    a = Audit(data, threshold)
+    s = a.index(sensors)
+    m, extra = a.move_one(s), a.add_one(s)
+    moved = s if m is None else [m[1] if p == m[0] else p for p in s]
+    rows = [{"what": "keep", "detail": None, **vars(a.describe(s))}]
+    if m is not None:
+        rows.append({"what": "move", "detail": [a.positions[m[0]], a.positions[m[1]]], **vars(a.describe(moved))})
+    if extra is not None:
+        rows.append({"what": "add", "detail": a.positions[extra], **vars(a.describe([*s, extra]))})
+    for share in METERS:
+        rows.append({"what": "meter", "detail": share, **vars(Audit(data, threshold, share).describe(s))})
+    return rows

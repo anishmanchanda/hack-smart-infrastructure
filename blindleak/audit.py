@@ -8,6 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .build import verify
 from .scan import leaking_inp, scan
 from .search import Audit
 
@@ -18,18 +19,20 @@ def main(argv=None) -> int:
     p.add_argument("--sensors", nargs="+", help="junction IDs with a pressure sensor (default: 4 spread evenly)")
     p.add_argument("--threshold", type=float, default=1.0, help="alarm threshold in metres of pressure drop")
     p.add_argument("--meter", type=float, help="also alarm when inflow rises by this share, e.g. 0.05")
-    p.add_argument("--steps", type=int, default=40, help="leak sizes per junction, 2 to 60")
+    p.add_argument("--steps", type=int, default=60, help="leak sizes per junction, 2 to 60")
+    p.add_argument("--positions", type=int, help="try only this many sensor positions, spread evenly (for large models)")
     p.add_argument("--out", type=Path, default=Path("hidden-leak.inp"))
     a = p.parse_args(argv)
     if not a.inp.is_file():
         p.error(f"no such file: {a.inp}")
     if not 2 <= a.steps <= 60 or a.threshold <= 0:
         p.error("--steps must be 2 to 60 and --threshold above 0")
-    data = scan(a.inp, steps=a.steps)
+    data = scan(a.inp, steps=a.steps, positions=a.positions)
     sensors = a.sensors or data["even"]
-    unknown = [s for s in sensors if s not in data["junctions"]]
+    where = data.get("positions") or data["junctions"]
+    unknown = [s for s in sensors if s not in where]
     if unknown:
-        p.error(f"not a usable junction in this model: {', '.join(unknown)}")
+        p.error(f"not a usable sensor position in this model: {', '.join(unknown)}")
     audit = Audit(data, a.threshold, a.meter)
     at = audit.index(dict.fromkeys(sensors))
     d = audit.describe(at)
@@ -41,6 +44,9 @@ def main(argv=None) -> int:
         print("No hidden leak found at any size tried.")
     else:
         print(f"Largest hidden leak: {d.worst:.1f} L/s at junction {d.worst_at}; every sensor below {a.threshold} m")
+        if a.meter is None:
+            v = verify(data, d.sensors, d.worst_at, size, a.threshold)
+            print(f"  Grown further, it reaches {v['exactLimit']:.1f} L/s before {v['limitEndsWhen']}")
         for i, s in enumerate(d.sensors):
             print(f"  sensor {s}: largest pressure drop {data['drop'][j][size][at[i]] / 1000:.3f} m")
         if not audit.seen:
@@ -56,7 +62,11 @@ def main(argv=None) -> int:
             print(f"No single move lowers the {objective} hidden leak.")
             continue
         n = audit.describe([m[1] if q == m[0] else q for q in at])
-        print(f"To lower the {objective}: move {audit.ids[m[0]]} to {audit.ids[m[1]]} "
+        if objective == "worst" and n.worst >= d.worst:
+            print(f"No single move lowers the worst hidden leak. Sensors at all {len(audit.allowed)} quiet positions "
+                  f"would still miss {audit.describe(audit.allowed).worst:.1f} L/s.")
+            continue
+        print(f"To lower the {objective}: move {audit.positions[m[0]]} to {audit.positions[m[1]]} "
               f"(worst {d.worst:.1f} -> {n.worst:.1f}, average {d.average:.1f} -> {n.average:.1f} L/s)")
     return 0
 
