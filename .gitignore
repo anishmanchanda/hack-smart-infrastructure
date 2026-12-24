@@ -1,0 +1,9 @@
+.venv/
+node_modules/
+.cache/
+web/dist/
+__pycache__/
+.pytest_cache/
+hidden-leak.inp
+.DS_Store
+.env
