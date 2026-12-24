@@ -22,14 +22,14 @@ Blind Leak: finding the water leak your pressure sensors would miss
 
 ## Project Demonstration
 
-- Demo video: [[VIDEO]]
-- Live demo: [[DEMO]]
+- Demo video: https://github.com/anishmanchanda/hack-smart-infrastructure/blob/main/media/demo.mp4
+- Live demo: https://github.com/anishmanchanda/hack-smart-infrastructure (runs locally with ./run.sh; no hosted version)
 - Screenshots: `docs/hidden-leak.png`, `docs/decision.png`, `docs/district.png`, `docs/replay.png` in the repository
 - Slides: `deck.html` in the repository
 
 ## Source Files
 
-[[REPO]]
+https://github.com/anishmanchanda/hack-smart-infrastructure
 
 Code is under the MIT licence. It includes the Python search, the web page, tests, the network files and the normal and leaking EPANET files in `examples/`.
 
